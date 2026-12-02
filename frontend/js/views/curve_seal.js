@@ -6,7 +6,14 @@ export function createCurveSeal() {
     name: "CurveSeal",
     setup() {
       const firingId = ref(2);
-      const data = ref({ points: [], seal: null, shadow_edits: [] });
+      const data = ref({
+        points: [],
+        seal: null,
+        shadow_edits: [],
+        firing: { stopped_at: null },
+        collection: { stopped: false, collectable: true, reason: "" },
+        last_point: null,
+      });
       const point = ref({ minute_offset: 0, temp_c: 25, use_stub: false });
       const msg = ref("");
       async function load() {
@@ -45,7 +52,7 @@ export function createCurveSeal() {
         <div><label>分钟</label><input type="number" v-model.number="point.minute_offset" /></div>
         <div><label>温度</label><input type="number" v-model.number="point.temp_c" /></div>
         <div><label>用测温桩</label><select v-model="point.use_stub"><option :value="false">否</option><option :value="true">是</option></select></div>
-        <div><label>&nbsp;</label><button class="primary" @click="addPoint">写入测温点</button></div>
+        <div><label>&nbsp;</label><button class="primary" :disabled="!data.collection.collectable" @click="addPoint">写入测温点</button></div>
         <div><label>&nbsp;</label><button class="ghost" @click="seal">封存曲线</button></div>
         <div><label>&nbsp;</label><button class="ghost" @click="shadow">影子改点</button></div>
       </div>
@@ -53,9 +60,43 @@ export function createCurveSeal() {
       <p class="muted" v-if="data.seal">封存戳 {{ data.seal.seal_token }} · 峰温 {{ data.seal.peak_c }}</p>
     </div>
     <div class="panel">
+      <h3>停窑态 × 测温点 同屏对照</h3>
       <table>
-        <thead><tr><th>分钟</th><th>温度</th><th>来源</th></tr></thead>
-        <tbody><tr v-for="p in data.points" :key="p.id"><td>{{ p.minute_offset }}</td><td>{{ p.temp_c }}</td><td>{{ p.source }}</td></tr></tbody>
+        <tbody>
+          <tr>
+            <th>采集闸门</th>
+            <td>
+              <span :class="data.collection.stopped ? 'tag-bad' : 'tag-ok'">
+                {{ data.collection.stopped ? '已停窑·禁采集（红）' : '烧成中·可采集（绿）' }}
+              </span>
+              <span class="muted" style="margin-left:8px">{{ data.collection.reason }}</span>
+            </td>
+          </tr>
+          <tr>
+            <th>停窑时间戳</th>
+            <td>{{ data.firing.stopped_at ?? '—（未停窑）' }}</td>
+          </tr>
+          <tr>
+            <th>末笔合法测温点</th>
+            <td>
+              <template v-if="data.last_point">
+                分钟 {{ data.last_point.minute_offset }} · {{ data.last_point.temp_c }}℃ ·
+                落库 {{ data.last_point.created_at }}
+              </template>
+              <template v-else>—</template>
+            </td>
+          </tr>
+          <tr>
+            <th>联剔口径</th>
+            <td class="muted">停窑戳之后的采集写入一律事故；末笔合法点须早于停窑；复窑前禁止任何正式点写入。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="panel">
+      <table>
+        <thead><tr><th>分钟</th><th>温度</th><th>来源</th><th>落库时刻</th></tr></thead>
+        <tbody><tr v-for="p in data.points" :key="p.id"><td>{{ p.minute_offset }}</td><td>{{ p.temp_c }}</td><td>{{ p.source }}</td><td>{{ p.created_at ?? '—' }}</td></tr></tbody>
       </table>
     </div>`,
   });

@@ -8,6 +8,17 @@ class RuleError(ValueError):
     pass
 
 
+# kilnfire-08：甲写法专用错误文案。停窑补点不进影子簿（禁止甲乙混搭），
+# 只允许同事务硬拒，复窑前任何正式点写入一律按事故处理。
+STOP_POINT_DETAIL = "窑次已停窑，停窑戳后禁补写正式测温点（复窑前正式点一律拒收）"
+
+
+def assert_firing_collectable(firing: dict[str, Any]) -> None:
+    """停窑态与正式测温点联剔：firing.stopped_at 非空即冻结正式采集。"""
+    if firing is not None and firing.get("stopped_at"):
+        raise RuleError(STOP_POINT_DETAIL)
+
+
 def assert_peak_within_kiln(kiln_max: float, target_peak: float, margin: float = 20.0) -> None:
     if target_peak > kiln_max - margin:
         raise RuleError(f"目标峰温 {target_peak} 接近或超过窑炉上限 {kiln_max}")

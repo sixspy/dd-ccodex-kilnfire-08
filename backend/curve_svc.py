@@ -48,7 +48,23 @@ def get_curve(firing_id: int, _user=Depends(auth.current_user)):
             "SELECT * FROM shadow_curve_edits WHERE firing_id=? ORDER BY id DESC",
             (firing_id,),
         )
-        return {"firing": firing, "points": points, "seal": seal, "shadow_edits": shadows}
+        stopped = bool(firing.get("stopped_at"))
+        last_point = max(points, key=lambda p: p["created_at"] or "") if points else None
+        # 缝针辛：停窑态与测温点分册对读——闸门、停窑戳、末笔点同载荷下发，
+        # 前端不得脱离该载荷自行渲染「可采集」假绿。
+        collection = {
+            "stopped": stopped,
+            "collectable": not stopped,
+            "reason": rules.STOP_POINT_DETAIL if stopped else "烧成中，可采集正式测温点",
+        }
+        return {
+            "firing": firing,
+            "points": points,
+            "seal": seal,
+            "shadow_edits": shadows,
+            "collection": collection,
+            "last_point": last_point,
+        }
     finally:
         conn.close()
 
@@ -57,11 +73,19 @@ def get_curve(firing_id: int, _user=Depends(auth.current_user)):
 def add_point(firing_id: int, body: PointIn, user=Depends(auth.current_user)):
     conn = db.connect()
     try:
+        # kilnfire-08 甲写法：事务起点即取写锁，停窑与补点在同一锁队列串行。
+        db.begin_write(conn)
         firing = db.one(conn, "SELECT * FROM firings WHERE id=?", (firing_id,))
         if not firing:
             raise HTTPException(status_code=404, detail="窑次不存在")
         if firing["sealed"]:
             raise HTTPException(status_code=409, detail="曲线已封存，正式点禁止改写")
+        try:
+            # 停窑态与正式测温点联剔：已停窑则本事务不产生任何正式新行，
+            # 也不落影子补点簿（甲乙不混搭）。
+            rules.assert_firing_collectable(firing)
+        except rules.RuleError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         temp = body.temp_c
         source = "manual"
         if body.use_stub:
@@ -71,23 +95,25 @@ def add_point(firing_id: int, body: PointIn, user=Depends(auth.current_user)):
             if thermo and thermo["last_temp_c"] is not None:
                 temp = float(thermo["last_temp_c"])
                 source = "thermo_stub"
+        now = datetime.now(timezone.utc).isoformat()
         conn.execute(
             """
-            INSERT INTO curve_points(firing_id, minute_offset, temp_c, source)
-            VALUES (?,?,?,?)
-            ON CONFLICT(firing_id, minute_offset) DO UPDATE SET temp_c=excluded.temp_c, source=excluded.source
+            INSERT INTO curve_points(firing_id, minute_offset, temp_c, source, created_at)
+            VALUES (?,?,?,?,?)
+            ON CONFLICT(firing_id, minute_offset) DO UPDATE
+              SET temp_c=excluded.temp_c, source=excluded.source, created_at=excluded.created_at
             """,
-            (firing_id, body.minute_offset, temp, source),
+            (firing_id, body.minute_offset, temp, source, now),
         )
         db.audit(
             conn,
             user["username"],
             "curve.point",
             f"firing:{firing_id}",
-            {"minute": body.minute_offset, "temp": temp, "source": source},
+            {"minute": body.minute_offset, "temp": temp, "source": source, "created_at": now},
         )
         conn.commit()
-        return {"ok": True, "temp_c": temp, "source": source}
+        return {"ok": True, "temp_c": temp, "source": source, "created_at": now}
     finally:
         conn.close()
 

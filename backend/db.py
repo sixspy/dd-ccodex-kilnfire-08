@@ -22,10 +22,24 @@ def db_path() -> Path:
 def connect() -> sqlite3.Connection:
     path = db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), check_same_thread=False)
+    conn = sqlite3.connect(str(path), check_same_thread=False, timeout=5.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
+
+
+def _column_names(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    """既有库幂等加列（kilnfire-08：停窑戳、测温点落库时刻）。"""
+    firing_cols = _column_names(conn, "firings")
+    if "stopped_at" not in firing_cols:
+        conn.execute("ALTER TABLE firings ADD COLUMN stopped_at TEXT")
+    point_cols = _column_names(conn, "curve_points")
+    if "created_at" not in point_cols:
+        conn.execute("ALTER TABLE curve_points ADD COLUMN created_at TEXT")
 
 
 def init_schema(conn: sqlite3.Connection | None = None) -> None:
@@ -70,6 +84,7 @@ def init_schema(conn: sqlite3.Connection | None = None) -> None:
           state TEXT NOT NULL DEFAULT 'draft',
           sealed INTEGER NOT NULL DEFAULT 0,
           sealed_at TEXT,
+          stopped_at TEXT,
           target_peak_c REAL NOT NULL,
           created_at TEXT NOT NULL,
           note TEXT DEFAULT ''
@@ -80,6 +95,7 @@ def init_schema(conn: sqlite3.Connection | None = None) -> None:
           minute_offset INTEGER NOT NULL,
           temp_c REAL NOT NULL,
           source TEXT NOT NULL DEFAULT 'manual',
+          created_at TEXT,
           UNIQUE(firing_id, minute_offset)
         );
         CREATE TABLE IF NOT EXISTS curve_seals (
@@ -163,9 +179,21 @@ def init_schema(conn: sqlite3.Connection | None = None) -> None:
         );
         """
     )
+    migrate(c)
     c.commit()
     if own:
         c.close()
+
+
+def begin_write(conn: sqlite3.Connection) -> None:
+    """立即取得 SQLite 写锁（BEGIN IMMEDIATE），把停窑/补点两路写口串行化。
+
+    Python sqlite3 默认在首条 DML 隐式开事务且为 deferred，存在读态后、
+    落行前被他路提交插队的交错窗口；显式 IMMEDIATE 在事务起点即拿写锁。
+    """
+    if conn.in_transaction:
+        return
+    conn.execute("BEGIN IMMEDIATE")
 
 
 def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:

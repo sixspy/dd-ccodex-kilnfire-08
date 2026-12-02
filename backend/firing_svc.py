@@ -121,13 +121,70 @@ def finish_firing(firing_id: int, user=Depends(auth.current_user)):
         row = db.one(conn, "SELECT * FROM firings WHERE id=?", (firing_id,))
         if not row:
             raise HTTPException(status_code=404, detail="窑次不存在")
-        if row["state"] != "firing":
+        if row["state"] not in {"firing", "sealed"}:
             raise HTTPException(status_code=400, detail="非烧成中")
         if not row["sealed"]:
             raise HTTPException(status_code=409, detail="曲线未封存，禁止结束窑次")
         conn.execute("UPDATE firings SET state='finished' WHERE id=?", (firing_id,))
         conn.execute("UPDATE kilns SET status='cooling' WHERE id=?", (row["kiln_id"],))
         db.audit(conn, user["username"], "firing.finish", f"firing:{firing_id}", {})
+        conn.commit()
+        return db.one(conn, "SELECT * FROM firings WHERE id=?", (firing_id,))
+    finally:
+        conn.close()
+
+
+@router.post("/{firing_id}/stop")
+def stop_firing(firing_id: int, user=Depends(auth.current_user)):
+    """停窑：同事务钉停窑戳并把窑炉置冷却。
+
+    kilnfire-08 甲写法：停窑态校验与正式测温点插入共用同一 SQLite 写锁
+    （BEGIN IMMEDIATE），停窑提交后任何补点事务都能读到 stopped_at 并被拒，
+    不存在「先读在烧、停窑插队、补点照落」的无锁双成窗口。
+    复窑前禁止任何正式点写入；停窑补点不进影子簿。
+    """
+    conn = db.connect()
+    try:
+        db.begin_write(conn)
+        row = db.one(conn, "SELECT * FROM firings WHERE id=?", (firing_id,))
+        if not row:
+            raise HTTPException(status_code=404, detail="窑次不存在")
+        if row["state"] != "firing":
+            raise HTTPException(status_code=400, detail="非烧成中，不可停窑")
+        if row["stopped_at"]:
+            raise HTTPException(status_code=409, detail="窑次已停窑，禁止重复落停窑戳")
+        now = datetime.now(timezone.utc).isoformat()
+        conn.execute("UPDATE firings SET stopped_at=? WHERE id=?", (now, firing_id))
+        conn.execute("UPDATE kilns SET status='cooling' WHERE id=?", (row["kiln_id"],))
+        db.audit(
+            conn,
+            user["username"],
+            "firing.stop",
+            f"firing:{firing_id}",
+            {"stopped_at": now},
+        )
+        conn.commit()
+        return db.one(conn, "SELECT * FROM firings WHERE id=?", (firing_id,))
+    finally:
+        conn.close()
+
+
+@router.post("/{firing_id}/resume")
+def resume_firing(firing_id: int, user=Depends(auth.current_user)):
+    """复窑：清除停窑戳、窑炉回在烧。复窑前正式点保持冻结。"""
+    conn = db.connect()
+    try:
+        db.begin_write(conn)
+        row = db.one(conn, "SELECT * FROM firings WHERE id=?", (firing_id,))
+        if not row:
+            raise HTTPException(status_code=404, detail="窑次不存在")
+        if row["state"] != "firing":
+            raise HTTPException(status_code=400, detail="非烧成中，不可复窑")
+        if not row["stopped_at"]:
+            raise HTTPException(status_code=409, detail="窑次未停窑，无需复窑")
+        conn.execute("UPDATE firings SET stopped_at=NULL WHERE id=?", (firing_id,))
+        conn.execute("UPDATE kilns SET status='firing' WHERE id=?", (row["kiln_id"],))
+        db.audit(conn, user["username"], "firing.resume", f"firing:{firing_id}", {})
         conn.commit()
         return db.one(conn, "SELECT * FROM firings WHERE id=?", (firing_id,))
     finally:

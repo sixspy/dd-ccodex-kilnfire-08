@@ -27,13 +27,23 @@ export function createFiringBoard() {
         try { await api(`/api/firings/${id}/finish`, { method: "POST", body: {} }); await load(); }
         catch (e) { msg.value = e.message; }
       }
+      async function stop(id) {
+        msg.value = "";
+        try { await api(`/api/firings/${id}/stop`, { method: "POST", body: {} }); await load(); }
+        catch (e) { msg.value = e.message; }
+      }
+      async function resume(id) {
+        msg.value = "";
+        try { await api(`/api/firings/${id}/resume`, { method: "POST", body: {} }); await load(); }
+        catch (e) { msg.value = e.message; }
+      }
       onMounted(load);
-      return { items, form, msg, create, start, finish, load };
+      return { items, form, msg, create, start, finish, stop, resume, load };
     },
     template: `
     <div class="panel">
       <h3>窑次看板</h3>
-      <p class="muted">起烧前须接通测温仪空桩与湿度空桩；结束前须完成曲线封存。</p>
+      <p class="muted">起烧前须接通测温仪空桩与湿度空桩；结束前须完成曲线封存。停窑后禁补写正式测温点，复窑前正式点一律拒收。</p>
       <div class="row">
         <div><label>窑炉ID</label><input type="number" v-model.number="form.kiln_id" /></div>
         <div><label>窑车ID</label><input type="number" v-model.number="form.cart_id" /></div>
@@ -46,16 +56,19 @@ export function createFiringBoard() {
     </div>
     <div class="panel">
       <table>
-        <thead><tr><th>ID</th><th>窑次号</th><th>窑/车</th><th>状态</th><th>封存</th><th>峰温目标</th><th>操作</th></tr></thead>
+        <thead><tr><th>ID</th><th>窑次号</th><th>窑/车</th><th>状态</th><th>封存</th><th>停窑戳</th><th>峰温目标</th><th>操作</th></tr></thead>
         <tbody>
           <tr v-for="it in items" :key="it.id">
             <td>{{ it.id }}</td><td>{{ it.run_no }}</td>
             <td>{{ it.kiln_code }} / {{ it.cart_code }}</td>
             <td>{{ it.state }}</td>
             <td :class="it.sealed ? 'tag-ok' : 'tag-bad'">{{ it.sealed ? '已封' : '未封' }}</td>
+            <td :class="it.stopped_at ? 'tag-bad' : 'tag-ok'">{{ it.stopped_at ?? '—' }}</td>
             <td>{{ it.target_peak_c }}</td>
             <td>
               <button class="ghost" @click="start(it.id)">起烧</button>
+              <button class="ghost" :disabled="it.state !== 'firing' || !!it.stopped_at" @click="stop(it.id)">停窑</button>
+              <button class="ghost" :disabled="!it.stopped_at" @click="resume(it.id)">复窑</button>
               <button class="ghost" @click="finish(it.id)">结束</button>
             </td>
           </tr>
